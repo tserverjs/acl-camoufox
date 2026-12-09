@@ -83,17 +83,23 @@ ACLClouds 用的是自研「点选题」（不是 Turnstile，也不是 reCAPTCH
 ✅ 企业微信推送成功
 ```
 
-推送出去的消息：
+推送出去的消息（`text` 纯文本）：
 
-```markdown
-### 📋 Discord bots 列表
-- 🟢 **jjboom**｜Free｜状态 `Created`｜续期 `December 13, 2026`
+```text
+📋 Discord bots 列表（共 1 个）
+------------------------------
+🟢 jjboom
+   计划：Free
+   状态：Created
+   续期：December 13, 2026
 
-### 🔁 续期执行结果
-✅ **jjboom**
-　· 状态：`Suspended` → `Created`
-　· 续期时间：December 9, 2026 → **December 13, 2026**
-　· 结果：续期成功（续期日期已更新为 December 13, 2026）
+🔁 续期执行结果
+------------------------------
+✅ jjboom
+   计划：Free
+   状态：Suspended → Created
+   续期时间：December 9, 2026 → December 13, 2026
+   结果：续期成功（续期日期已更新为 December 13, 2026）
 ```
 
 > ⚠️ 一个实测踩到的坑：站点续期成功后 **toast 只存活几秒**，而且 bot 会被重新创建，
@@ -162,7 +168,7 @@ python setup_secrets.py              # 默认写 tserverjs/acl-camoufox
   - `dry_run=true`：只走流程到「找到 Renew for free 按钮」为止，**不真点**，适合先验证选择器
   - `bot_filter=jjboom`：这次只处理这一个 bot
 
-跑完在 Artifacts 里能拿到：截图、`wechat_message.md`（推送原文）、`bots.json`（结构化抓取结果）、录屏。
+跑完在 Artifacts 里能拿到：截图、`wechat_message.txt`（推送原文）、`bots.json`（结构化抓取结果）、录屏。
 
 ---
 
@@ -216,23 +222,43 @@ python acl_camoufox.py
 
 ## 📨 企微消息长什么样
 
-```markdown
-## 🎮 ACLClouds Discord Bot 续期报告
-> 账号：**you@example.com**
-> 时间：2026-12-09 23:50:00（北京时间）
-> 本次续期：<font color="info">1 成功</font> / <font color="warning">0 未成功</font>
+推送使用企业微信机器人的 **`text` 纯文本** 类型（不是 markdown，没有 `**` / `<font>` / 反引号），
+在手机和桌面端都能原样显示：
 
-### 📋 Discord bots 列表
-- 🔴 **jjboom**｜Python 3.11 Free｜状态 `Suspended`｜续期 `December 9, 2026`
-- 🟢 **other-bot**｜Node.js 20 Free｜状态 `Active`｜续期 `December 20, 2026`
+```text
+🎮 ACLClouds Discord Bot 续期报告
+==============================
+账号：you@example.com
+时间：2026-12-10 00:27:09（北京时间）
+本次续期：成功 1 个，未成功 0 个
 
-### 🔁 续期执行结果
-✅ **jjboom**
-　· 计划：Python 3.11 Free
-　· 状态：`Suspended` → `Active`
-　· 续期时间：December 9, 2026 → **December 13, 2026**
-　· 结果：续期成功
+📋 Discord bots 列表（共 2 个）
+------------------------------
+🔴 jjboom
+   计划：Python 3.11 Free
+   状态：Suspended
+   续期：December 9, 2026
+
+🟢 other-bot
+   计划：Node.js 20 Free
+   状态：Active
+   续期：December 20, 2026
+
+🔁 续期执行结果
+------------------------------
+✅ jjboom
+   计划：Python 3.11 Free
+   状态：Suspended → Created
+   续期时间：December 9, 2026 → December 13, 2026
+   结果：续期成功（续期日期已更新为 December 13, 2026）
+
+==============================
+运行模式：真实执行
 ```
+
+> `text` 类型单条上限 **2048 字节**（UTF-8，中文约 3 字节/字）。
+> bot 多、内容超长时脚本会**按空行块边界自动拆成多条**依次发送（每条 ≤1800 字节），
+> 尽量不把一个 bot 的信息拆到两条消息里；日志里会打印实际拆了几条。
 
 ---
 
