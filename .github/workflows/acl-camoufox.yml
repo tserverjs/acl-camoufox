@@ -42,17 +42,20 @@ jobs:
           python-version: '3.12'
           cache: 'pip'
 
-      - name: 📦 安装系统依赖（OCR + Firefox 运行库 + 字体）
+      - name: 📦 安装系统依赖（OCR + Xvfb + 字体）
         run: |
           sudo apt-get update -qq -o Acquire::Retries=3
+          # tesseract   → 过站点图片点选验证
+          # xvfb + util-linux(setpriv) → Camoufox headless="virtual" 必须
+          # fonts-*     → 英文界面渲染（避免方框字导致 OCR 选项图异常）
+          # Firefox 其余运行库交给后面的 `python -m playwright install-deps firefox`
           sudo apt-get install -y -qq --no-install-recommends \
             tesseract-ocr tesseract-ocr-eng \
-            fonts-liberation fonts-noto-color-emoji \
-            libgtk-3-0t64 libasound2t64 libdbus-glib-1-2 libxt6t64 \
-            libx11-xcb1 libxcb-shm0 libxcomposite1 libxdamage1 libxrandr2 \
-            libgbm1 libpangocairo-1.0-0 libatk1.0-0t64 libatk-bridge2.0-0t64 \
-            libcups2t64 libdrm2 libxfixes3 libxkbcommon0
-          echo "✅ OCR 版本： $(tesseract --version 2>&1 | head -1)"
+            xvfb util-linux \
+            fonts-liberation fonts-dejavu-core fonts-noto-color-emoji
+          echo "✅ OCR: $(tesseract --version 2>&1 | head -1)"
+          echo "✅ Xvfb: $(command -v Xvfb || echo MISSING)"
+          echo "✅ setpriv: $(command -v setpriv || echo MISSING)"
 
       - name: 📦 安装 Python 依赖 + 下载 Camoufox 内核
         run: |

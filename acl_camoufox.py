@@ -232,10 +232,9 @@ def _ocr_backend():
         return False, f"Python OCR 依赖缺失: {e}"
 
 
-def ocr_image_bytes(img_bytes: bytes) -> str:
-    """图片 → 文本（深色文字保留 + 放大，专门针对 ACLClouds 点选题）"""
+def _prep_for_ocr(img_bytes: bytes, threshold: int):
+    """深色文字保留 + 4 倍放大：ACLClouds 的题图是浅底 + 深色粗体英文 + 彩色干扰点"""
     from PIL import Image
-    import pytesseract
 
     img = Image.open(BytesIO(img_bytes)).convert("RGB")
     w, h = img.size
@@ -244,25 +243,46 @@ def ocr_image_bytes(img_bytes: bytes) -> str:
     for x in range(w):
         for y in range(h):
             r, g, b = px[x, y]
-            # 干扰点是彩色细点、字是深色粗体：深色保留，其余涂白
-            cpx[x, y] = 0 if (r < 120 and g < 120 and b < 120) else 255
+            cpx[x, y] = 0 if (r < threshold and g < threshold and b < threshold) else 255
+    return cleaned.resize((w * 4, h * 4), Image.Resampling.LANCZOS)
 
-    cleaned = cleaned.resize((w * 4, h * 4), Image.Resampling.LANCZOS)
 
-    best = ""
-    for cfg in (
-        "--psm 7 -c tessedit_char_whitelist=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
-        "--psm 8 -c tessedit_char_whitelist=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
-        "--psm 6",
-    ):
+_WHITELIST = ("-c tessedit_char_whitelist="
+              "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+_PSM_LIST = [f"--psm 7 {_WHITELIST}", f"--psm 8 {_WHITELIST}", f"--psm 6 {_WHITELIST}"]
+_THRESHOLDS = [95, 115, 135, 160]
+
+
+def ocr_candidates(img_bytes: bytes) -> list:
+    """
+    同一张图用「多阈值 × 多 PSM」识别，返回去重后的候选文本列表。
+    单个组合容易把 r 认成 w / l 认成 I，多组合取并集后交给相似度打分过滤，鲁棒得多。
+    """
+    if not img_bytes:
+        return []
+    try:
+        import pytesseract
+    except Exception:  # noqa: BLE001
+        return []
+
+    seen, out = set(), []
+    for th in _THRESHOLDS:
         try:
-            txt = pytesseract.image_to_string(cleaned, lang="eng", config=cfg).strip()
+            im = _prep_for_ocr(img_bytes, th)
         except Exception:  # noqa: BLE001
-            txt = ""
-        txt = "".join(ch for ch in txt if ch.isalnum())
-        if len(txt) > len(best):
-            best = txt
-    return best
+            continue
+        for cfg in _PSM_LIST:
+            try:
+                raw = pytesseract.image_to_string(im, lang="eng", config=cfg)
+            except Exception:  # noqa: BLE001
+                continue
+            txt = "".join(ch for ch in (raw or "") if ch.isalnum())
+            if len(txt) >= 2 and txt.lower() not in seen:
+                seen.add(txt.lower())
+                out.append(txt)
+    # 长的优先（通常更完整）
+    out.sort(key=len, reverse=True)
+    return out[:8]
 
 
 def _norm(s: str) -> str:
@@ -279,6 +299,62 @@ def _similarity(a: str, b: str) -> float:
     if a in b or b in a:
         return 0.9
     return difflib.SequenceMatcher(None, a, b).ratio()
+
+
+# 题目的目标词来自站点固定词库（直接抓自 /auth/captcha/challenge 的真实样本）。
+# OCR 对彩色干扰点容易误认 1~2 个字母，所以先「向词库吸附」再比对，稳定性远高于裸字符串比对。
+CAPTCHA_VOCAB = [
+    "ACLClouds", "Panel", "Discord", "Serveur", "Server", "VPS", "Bot",
+    "Minecraft", "Navigateur", "Browser", "Fichier", "File", "Console",
+    "Réseau", "Network", "Base", "Database", "Sauvegarde", "Backup",
+    "Domaine", "Domain", "Compte", "Account", "Facture", "Invoice",
+    "Support", "Ticket", "Nœud", "Node", "Cloud", "Python", "Node.js",
+    "Java", "Rust", "Sécurité", "Security", "Serveur Discord",
+]
+# 中英法同义映射，保证 target 与选项即便语言不同也能对上
+VOCAB_ALIASES = {
+    "server": "serveur", "servers": "serveur", "serveurs": "serveur",
+    "file": "fichier", "files": "fichier", "network": "réseau",
+    "database": "base", "backup": "sauvegarde", "domain": "domaine",
+    "account": "compte", "invoice": "facture", "node": "nœud",
+    "browser": "navigateur", "security": "sécurité", "cloud": "cloud",
+    "aclclouds": "aclclouds", "panel": "panel", "discord": "discord",
+    "vps": "vps", "bot": "bot", "minecraft": "minecraft", "console": "console",
+    "support": "support", "ticket": "ticket", "python": "python",
+    "java": "java", "rust": "rust",
+}
+
+
+def _alias(word: str) -> str:
+    w = _norm(word)
+    return VOCAB_ALIASES.get(w, w)
+
+
+def _snap_to_vocab(ocr_text: str):
+    """把 OCR 结果吸附到最接近的词库词，返回 (词库词, 吸附置信度)"""
+    if not ocr_text:
+        return "", 0.0
+    o = _norm(ocr_text)
+    best, score = ocr_text, 0.0
+    for word in CAPTCHA_VOCAB:
+        s = _similarity(o, word)
+        if s > score:
+            best, score = word, s
+    return best, score
+
+
+def captcha_score(target: str, ocr_text: str) -> float:
+    """
+    综合打分：既比原始 OCR 文本，也比「吸附到词库后的词」，取高者。
+    这样 `Seweur`（OCR 把 r 认成 w）也能命中 Serveur。
+    """
+    direct = _similarity(_alias(target), ocr_text)
+    snapped, conf = _snap_to_vocab(ocr_text)
+    via_vocab = _similarity(_alias(target), snapped) * max(conf, 0.5)
+    # 目标本身也吸附一次，避免题干里带多余字符
+    tgt_snapped, _ = _snap_to_vocab(target)
+    via_tgt = _similarity(_alias(tgt_snapped), ocr_text) if tgt_snapped else 0.0
+    return max(direct, via_vocab, via_tgt)
 
 
 def download_option_image(page, src: str):
@@ -378,6 +454,7 @@ def solve_captcha(page, scope_label: str = "login", max_rounds: int = 12) -> boo
                     return False
 
                 best_idx, best_score, best_txt = -1, 0.0, ""
+                scores = []
                 for i in range(n):
                     btn = options.nth(i)
                     try:
@@ -387,17 +464,28 @@ def solve_captcha(page, scope_label: str = "login", max_rounds: int = 12) -> boo
                         src = ""
                     data = download_option_image(page, src)
                     if not data:
+                        scores.append(0.0)
                         continue
-                    txt = ocr_image_bytes(data)
-                    score = _similarity(target, txt)
-                    log(f"   · 选项 {i + 1}: OCR='{txt}' 相似度={score:.2f}")
-                    if score > best_score:
-                        best_idx, best_score, best_txt = i, score, txt
+                    best_for_opt, best_txt_for_opt = 0.0, ""
+                    for cand in ocr_candidates(data):
+                        sc = captcha_score(target, cand)
+                        if sc > best_for_opt:
+                            best_for_opt, best_txt_for_opt = sc, cand
+                    log(f"   · 选项 {i + 1}: OCR='{best_txt_for_opt}' 相似度={best_for_opt:.2f}")
+                    scores.append(best_for_opt)
+                    if best_for_opt > best_score:
+                        best_idx, best_score, best_txt = i, best_for_opt, best_txt_for_opt
 
-                if best_idx < 0:
-                    log(f"⚠️ [{scope_label}] 没有识别出任何选项文字")
-                    shot(page, f"captcha_no_option_{scope_label}")
-                    page.wait_for_timeout(1200)
+                # 分数过低说明 OCR 全军覆没，宁可换题也别瞎点
+                if best_idx < 0 or best_score < 0.55:
+                    log(f"⚠️ [{scope_label}] 最高分仅 {best_score:.2f}，判定识别失败，换题")
+                    shot(page, f"captcha_lowconf_{scope_label}_{rnd}")
+                    try:
+                        page.locator(".auth-captcha-retry").first.click(timeout=5000)
+                    except Exception:  # noqa: BLE001
+                        page.reload(wait_until="domcontentloaded")
+                        page.wait_for_timeout(2500)
+                    page.wait_for_timeout(1500)
                     continue
 
                 log(f"🎯 [{scope_label}] 选择选项 {best_idx + 1}（'{best_txt}' vs '{target}'，{best_score:.2f}）")
