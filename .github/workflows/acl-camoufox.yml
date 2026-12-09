@@ -126,14 +126,14 @@ jobs:
           echo "🧪 DRY_RUN=${DRY_RUN}　🎯 过滤=${BOT_NAME_FILTER:-全部}　🌐 代理=${PROXY_SERVER:-直连}"
           python acl_camoufox.py
 
-      - name: 📷 上传截图 / 消息原文
+      - name: 📷 上传截图 / 企微消息原文
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: acl-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             screenshots/*.png
-            screenshots/*.md
+            screenshots/*.txt
             screenshots/*.json
           if-no-files-found: ignore
           retention-days: 7

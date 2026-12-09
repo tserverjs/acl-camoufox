@@ -187,7 +187,42 @@ def wait_any(page, candidates, timeout_ms: int = 15000):
 
 
 # ==================== 企业微信 ====================
+def _split_text(content: str, limit: int = 1800) -> list:
+    """
+    企业微信 text 类型单条上限 2048 字节（UTF-8），中文约 3 字节/字，
+    所以按 1800 字节保守切。
+
+    切分优先落在「空行」这个块边界上（一个 bot / 一条结果就是一块），
+    块本身超长时才退化成按行切，尽力避免把一个 bot 的信息拆到两条消息里。
+    """
+    def pack(pieces, sep="\n\n"):
+        out, buf, size = [], [], 0
+        seplen = len(sep.encode("utf-8"))
+        for piece in pieces:
+            b = len(piece.encode("utf-8")) + seplen
+            if size + b > limit and buf:
+                out.append(sep.join(buf))
+                buf, size = [piece], b
+            else:
+                buf.append(piece)
+                size += b
+        if buf:
+            out.append(sep.join(buf))
+        return [c for c in out if c.strip()]
+
+    blocks = content.split("\n\n")
+    if all(len(b.encode("utf-8")) <= limit for b in blocks):
+        return pack(blocks) or [content]
+
+    # 有超大块：退化成按行切整篇，保证一定能装进单条
+    return pack(content.split("\n"), sep="\n") or [content]
+
+
 def send_wechat(content: str) -> bool:
+    """
+    推送企业微信机器人，使用 **text 纯文本** 格式（不用 markdown / 不用 <font> 标签）。
+    text 单条上限 2048 字节，超长自动按行拆成多条依次发送。
+    """
     if not WECHAT_WEBHOOK_KEY:
         log("ℹ️ 未配置 WECHAT_WEBHOOK_KEY，跳过企业微信推送")
         log("----- 消息全文 -----")
@@ -197,26 +232,36 @@ def send_wechat(content: str) -> bool:
         return False
 
     url = f"https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key={WECHAT_WEBHOOK_KEY}"
-    # 企业微信 markdown 上限 4096 字节，超长截断
-    raw = content.encode("utf-8")
-    if len(raw) > 3800:
-        content = raw[:3700].decode("utf-8", "ignore") + "\n\n…（内容过长已截断）"
+    chunks = _split_text(content)
+    if len(chunks) > 1:
+        log(f"ℹ️ 消息共 {len(content.encode('utf-8'))} 字节，超过 text 单条上限，拆成 {len(chunks)} 条发送")
 
-    payload = {"msgtype": "markdown", "markdown": {"content": content}}
-    for attempt in range(1, 4):
-        try:
-            r = requests.post(url, json=payload, timeout=15)
-            data = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
-            if data.get("errcode") == 0:
-                log(f"✅ 企业微信推送成功（第 {attempt} 次尝试）")
-                STATE["wechat_ok"] = True
-                return True
-            log(f"⚠️ 企业微信返回: {data}（第 {attempt} 次）")
-        except Exception as e:  # noqa: BLE001
-            log(f"⚠️ 企业微信推送异常（第 {attempt} 次）: {e}")
-        time.sleep(2)
-    STATE["wechat_ok"] = False
-    return False
+    all_ok = True
+    for idx, chunk in enumerate(chunks, 1):
+        payload = {"msgtype": "text", "text": {"content": chunk}}
+        sent = False
+        for attempt in range(1, 4):
+            try:
+                r = requests.post(url, json=payload, timeout=15)
+                try:
+                    data = r.json()
+                except Exception:  # noqa: BLE001
+                    data = {}
+                if data.get("errcode") == 0:
+                    log(f"✅ 企业微信推送成功（第 {idx}/{len(chunks)} 条，第 {attempt} 次尝试）")
+                    sent = True
+                    break
+                log(f"⚠️ 企业微信返回: {data}（第 {idx} 条，第 {attempt} 次）")
+            except Exception as e:  # noqa: BLE001
+                log(f"⚠️ 企业微信推送异常（第 {idx} 条，第 {attempt} 次）: {e}")
+            time.sleep(2)
+        if not sent:
+            all_ok = False
+        if idx < len(chunks):
+            time.sleep(1)  # 多条之间稍作间隔，避免触发频控
+
+    STATE["wechat_ok"] = all_ok
+    return all_ok
 
 
 # ==================== 人机验证（图片点选 OCR） ====================
@@ -1061,55 +1106,80 @@ def renew_one(page, bot: dict) -> dict:
 
 # ==================== 消息组装 ====================
 def build_message() -> str:
+    """组装纯文本消息（企业微信 text 类型，不含任何 markdown 语法）"""
     now = beijing_now_str()
+    sep = "=" * 30
     lines = []
-    lines.append("## 🎮 ACLClouds Discord Bot 续期报告")
-    lines.append(f"> 账号：**{ACCOUNT_USER or '未配置'}**")
-    lines.append(f"> 时间：{now}（北京时间）")
+    lines.append("🎮 ACLClouds Discord Bot 续期报告")
+    lines.append(sep)
+    lines.append(f"账号：{ACCOUNT_USER or '未配置'}")
+    lines.append(f"时间：{now}（北京时间）")
 
     ok_count = sum(1 for r in STATE["renewals"] if r.get("ok"))
     if STATE["renewals"]:
-        lines.append(f"> 本次续期：<font color=\"info\">{ok_count} 成功</font> / "
-                     f"<font color=\"warning\">{len(STATE['renewals']) - ok_count} 未成功</font>")
+        lines.append(
+            f"本次续期：成功 {ok_count} 个，未成功 {len(STATE['renewals']) - ok_count} 个"
+        )
 
     lines.append("")
-    lines.append("### 📋 Discord bots 列表")
+    lines.append(f"📋 Discord bots 列表（共 {len(STATE['bots'])} 个）")
+    lines.append("-" * 30)
     if STATE["bots"]:
         for b in STATE["bots"]:
             flag = "🔴" if bot_needs_renew(b) else "🟢"
-            lines.append(
-                f"- {flag} **{b.get('name') or '?'}**｜{b.get('plan') or '—'}｜"
-                f"状态 `{b.get('status') or '—'}`｜续期 `{b.get('renewal') or '—'}`"
-            )
+            lines.append(f"{flag} {b.get('name') or '?'}")
+            lines.append(f"   计划：{b.get('plan') or '—'}")
+            lines.append(f"   状态：{b.get('status') or '—'}")
+            lines.append(f"   续期：{b.get('renewal') or '—'}")
+            lines.append("")  # 每个 bot 之间留空行，便于超长时分条不拆散
     else:
-        lines.append("- 未能读取到 bot 列表")
+        lines.append("未能读取到 bot 列表")
 
     if STATE["renewals"]:
         lines.append("")
-        lines.append("### 🔁 续期执行结果")
+        lines.append("🔁 续期执行结果")
+        lines.append("-" * 30)
         for r in STATE["renewals"]:
             icon = "✅" if r.get("ok") else "❌"
-            lines.append(f"{icon} **{r['name']}**")
-            lines.append(f"　· 计划：{r.get('plan') or '—'}")
-            lines.append(f"　· 状态：`{r.get('status_before') or '—'}` → `{r.get('status_after') or '—'}`")
-            lines.append(f"　· 续期时间：{r.get('renewal_before') or '—'} → **{r.get('renewal_after') or '—'}**")
-            lines.append(f"　· 结果：{r.get('message') or '—'}")
+            lines.append(f"{icon} {r['name']}")
+            lines.append(f"   计划：{r.get('plan') or '—'}")
+            lines.append(
+                f"   状态：{r.get('status_before') or '—'} → {r.get('status_after') or '—'}"
+            )
+            lines.append(
+                f"   续期时间：{r.get('renewal_before') or '—'} → "
+                f"{r.get('renewal_after') or '—'}"
+            )
+            lines.append(f"   结果：{r.get('message') or '—'}")
+            lines.append("")
 
     if STATE["notes"]:
         lines.append("")
-        lines.append("### ℹ️ 备注")
+        lines.append("ℹ️ 备注")
+        lines.append("-" * 30)
         for n in STATE["notes"]:
-            lines.append(f"- {n}")
+            lines.append(f"· {n}")
 
     if STATE["errors"]:
         lines.append("")
-        lines.append("### ⚠️ 异常")
+        lines.append("⚠️ 异常")
+        lines.append("-" * 30)
         for e in STATE["errors"]:
-            lines.append(f"- {e}")
+            lines.append(f"· {e}")
 
     lines.append("")
-    lines.append(f"> 运行模式：{'DRY_RUN（未真正点击）' if DRY_RUN else '真实执行'}")
-    return "\n".join(lines)
+    lines.append(sep)
+    lines.append(f"运行模式：{'DRY_RUN（未真正点击）' if DRY_RUN else '真实执行'}")
+
+    # 收尾规整：连续空行压成一个空行，段尾不留空行（text 里多余空行很扎眼）
+    out = []
+    for ln in lines:
+        if ln == "" and (not out or out[-1] == ""):
+            continue
+        out.append(ln)
+    while out and out[-1] == "":
+        out.pop()
+    return "\n".join(out)
 
 
 # ==================== 录屏 / 看门狗 ====================
@@ -1145,8 +1215,10 @@ def start_watchdog() -> threading.Timer:
         log(f"⏰ 看门狗触发：运行超过 {WATCHDOG_SECONDS}s，强制中止")
         try:
             send_wechat(
-                f"## ⏰ ACLClouds 续期脚本超时\n> 运行超过 {WATCHDOG_SECONDS}s 仍无结果\n"
-                f"> 时间：{beijing_now_str()}（北京时间）"
+                "⏰ ACLClouds 续期脚本超时\n"
+                + "=" * 30 + "\n"
+                f"运行超过 {WATCHDOG_SECONDS}s 仍无结果，已强制中止。\n"
+                f"时间：{beijing_now_str()}（北京时间）"
             )
         except Exception:  # noqa: BLE001
             pass
@@ -1285,7 +1357,7 @@ def main() -> None:
         log("==========================================")
         # 落盘，Artifacts 里可以直接核对
         try:
-            with open(os.path.join(SCREENSHOT_DIR, "wechat_message.md"), "w", encoding="utf-8") as f:
+            with open(os.path.join(SCREENSHOT_DIR, "wechat_message.txt"), "w", encoding="utf-8") as f:
                 f.write(msg)
             with open(os.path.join(SCREENSHOT_DIR, "bots.json"), "w", encoding="utf-8") as f:
                 json.dump({"bots": STATE["bots"], "renewals": STATE["renewals"]},
