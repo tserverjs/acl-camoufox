@@ -1,4 +1,6 @@
-camoufox[geoip]>=0.5.9
+# 固定版本：0.5.10b0 起 camoufox 拆出 camoucore，行为有变动；
+# 本脚本在 0.5.9 上端到端验证通过，钉住以免上游发新版把流程跑挂。
+camoufox[geoip]==0.5.9
 requests>=2.31.0
 pillow>=10.0.0
 pytesseract>=0.3.10

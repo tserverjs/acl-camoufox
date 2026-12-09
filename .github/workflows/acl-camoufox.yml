@@ -58,11 +58,28 @@ jobs:
           echo "✅ setpriv: $(command -v setpriv || echo MISSING)"
 
       - name: 📦 安装 Python 依赖 + 下载 Camoufox 内核
+        env:
+          # camoufox fetch 会调 GitHub API 查 release；不认证会被限流（403 rate limit exceeded）。
+          # GitHub Actions 自动提供 GITHUB_TOKEN，直接喂给它即可。
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           pip install --upgrade pip
-          # Camoufox 0.5.x 仍带 pre-release 标签，用 --pre 拉最新
-          pip install --pre "camoufox[geoip]" requests pillow pytesseract
-          python -m camoufox fetch
+          # 固定版本：0.5.10b0 之后 camoufox 拆出了 camoucore，行为有变动；
+          # 本脚本是在 0.5.9 上验证通过的，钉住以免上游发新版把流程跑挂。
+          pip install "camoufox[geoip]==0.5.9" requests pillow pytesseract
+
+          # 下载隐身 Firefox 内核；被限流时重试几次（GitHub API 的限制是短时的）
+          ok=0
+          for attempt in 1 2 3 4 5; do
+            if python -m camoufox fetch; then ok=1; break; fi
+            echo "::warning title=camoufox fetch::第 ${attempt} 次失败，10s 后重试"
+            sleep 10
+          done
+          if [ "$ok" != "1" ]; then
+            echo "::error title=camoufox fetch::内核下载失败（多为 GitHub API 限流），请稍后重跑"
+            exit 1
+          fi
+
           # Camoufox 基于 Firefox，补齐 playwright 侧运行库（非 root，需要 sudo）
           sudo -E "$(which python)" -m playwright install-deps firefox \
             || echo "::warning title=Firefox 运行库::install-deps 失败，继续尝试运行"
