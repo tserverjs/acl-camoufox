@@ -952,62 +952,103 @@ def renew_one(page, bot: dict) -> dict:
     except Exception as e:  # noqa: BLE001
         log(f"ℹ️ 续期验证检测跳过: {e}")
 
-    # 等结果
-    ok = False
-    msg = ""
-    for _ in range(60):
+    # ---------- 阶段 A：点击后先在详情页扫 60s，抓 toast / 报错 ----------
+    ui_ok = False
+    ui_msg = ""
+    early_break = False
+    for _ in range(75):
         page.wait_for_timeout(800)
         txt = body_text(page)
         low = txt.lower()
 
-        if any(w in low for w in ("renewed, your bot is restarting", "renewed", "renouvelé", "renovado", "verlängert")):
-            ok = True
-            msg = "续期成功"
+        if any(w in low for w in ("renewed, your bot is restarting", "renewed, your bot",
+                                  "bot renewed", "renewal successful", "renewed successfully")):
+            ui_ok = True
+            ui_msg = "续期成功"
             break
         if any(w in low for w in ("too many attempts", "trop de tentatives")):
-            msg = "尝试次数过多，站点要求稍后再试"
+            ui_msg = "尝试次数过多，站点要求稍后再试"
+            early_break = True
             break
         if any(w in low for w in ("session expired", "session expirée")):
-            msg = "会话已过期"
+            ui_msg = "会话已过期"
+            early_break = True
             break
-        if "renewal available in" in low or "disponible dans" in low:
+        if "renewal available in" in low or "renewal disponible" in low or "disponible dans" in low:
             for line in txt.splitlines():
-                if "renewal available" in line.lower() or "disponible dans" in line.lower():
-                    msg = line.strip()
+                ll = line.lower()
+                if "renewal available" in ll or "disponible dans" in ll:
+                    ui_msg = line.strip()
                     break
+            early_break = True
             break
         if "error while renewing" in low or "erreur lors du renouvellement" in low:
-            msg = "站点返回续期错误"
+            ui_msg = "站点返回续期错误"
+            early_break = True
+            break
+        if ui_msg:
             break
 
     shot(page, f"09_renew_result_{bot.get('index', 1)}")
+    if early_break:
+        result["ok"] = False
+        result["message"] = ui_msg or "站点拒绝了本次续期"
+        log(f"⚠️ {result['message']}")
+        return result
 
-    result["ok"] = ok
-    result["message"] = msg or "未捕获到明确的续期结果"
-
-    # 回读最新状态 / 续期日期
-    try:
-        page.wait_for_timeout(2500)
-        fresh = read_bots(page) if not ok else None
-    except Exception:  # noqa: BLE001
-        fresh = None
-
+    # ---------- 阶段 B：回 bot 列表用真实状态定论 ----------
+    # 🔑 站点续期成功后 toast 只存活几秒，而且 bot 会被重新创建（状态短暂变 Created），
+    #    所以「详情页有没有抓到文案」不可靠 —— 以列表里的 状态 / 续期日期 变化为准。
+    before_need = bot_needs_renew(bot)
+    renewal_changed = False
     try:
         page.goto(BOTS_URL, wait_until="domcontentloaded", timeout=60000)
         page.wait_for_timeout(4000)
-        rows = clean_bots(page.evaluate(READ_BOTS_JS) or [])
+        for _ in range(12):
+            rows = clean_bots(page.evaluate(READ_BOTS_JS) or [])
+            if rows:
+                break
+            page.wait_for_timeout(1000)
+
         for r in rows:
             if (r.get("name") or "").strip().lower() == result["name"].strip().lower():
-                result["status_after"] = r.get("status") or ""
-                result["renewal_after"] = r.get("renewal") or ""
+                result["status_after"] = (r.get("status") or "").strip()
+                result["renewal_after"] = (r.get("renewal") or "").strip()
                 break
+
         STATE["bots"] = rows or STATE["bots"]
         shot(page, f"10_bots_after_{bot.get('index', 1)}")
+
+        if result["renewal_after"] and result["renewal_after"] != result["renewal_before"]:
+            renewal_changed = True
+        after_need = bot_needs_renew({"status": result["status_after"]})
     except Exception as e:  # noqa: BLE001
         log(f"⚠️ 回读 bot 列表失败: {e}")
+        after_need = before_need
+        rows = []
+
+    ok = False
+    if ui_ok:
+        ok = True
+        msg = "续期成功"
+    elif renewal_changed and not after_need:
+        ok = True
+        msg = f"续期成功（续期日期已更新为 {result['renewal_after']}）"
+    elif not after_need and result["status_after"] and before_need:
+        ok = True
+        msg = f"续期成功（状态变为 {result['status_after']}）"
+    else:
+        msg = ui_msg or (
+            f"未确认成功：状态仍为 {result['status_after'] or '未知'}，"
+            f"续期日期 {result['renewal_after'] or '未知'}"
+        )
+
+    result["ok"] = ok
+    result["message"] = msg
 
     if result["status_after"]:
         log(f"ℹ️ 续期后：状态={result['status_after']} 续期={result['renewal_after']}")
+    log(f"{'✅' if ok else '❌'} {result['message']}")
     return result
 
 
