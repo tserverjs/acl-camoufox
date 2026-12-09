@@ -901,8 +901,15 @@ def renew_one(page, bot: dict) -> dict:
     shot(page, f"05_detail_{bot.get('index', 1)}")
     detail = read_detail_info(page)
     if detail.get("expires"):
-        result["renewal_before"] = result["renewal_before"] or detail["expires"]
-    log(f"ℹ️ 详情页信息: 状态={detail.get('status', '?')} 到期={detail.get('expires', '?')} 计划={detail.get('plan', result['plan'])}")
+        result["renewal_before"] = detail["expires"] or result["renewal_before"]
+    # 详情页的字段名各页面不一致，抓不到就退回列表里的值，别打印一堆 "?"
+    log(
+        "ℹ️ 详情页信息: 状态={} 到期={} 计划={}".format(
+            detail.get("status") or result["status_before"] or "未知",
+            detail.get("expires") or result["renewal_before"] or "未知",
+            detail.get("plan") or result["plan"] or "未知",
+        )
+    )
 
     btn = find_renew_button(page)
     if btn is None:

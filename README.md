@@ -108,6 +108,7 @@ ACLClouds 用的是自研「点选题」（不是 Turnstile，也不是 reCAPTCH
 ```text
 .
 ├── acl_camoufox.py                  # 主脚本（登录 + 抓取 + 续期 + 企微推送）
+├── setup_secrets.py                 # 一键写入 Actions Secrets（libsodium 加密）
 ├── requirements.txt                 # Python 依赖
 ├── .github/workflows/
 │   └── acl-camoufox.yml             # GitHub Actions 工作流（每日定时 + 手动触发）
@@ -129,6 +130,19 @@ ACLClouds 用的是自研「点选题」（不是 Turnstile，也不是 reCAPTCH
 | `ACL_USERNAME` | ✅ | ACLClouds 账号（邮箱或用户名） |
 | `ACL_PASSWORD` | ✅ | ACLClouds 密码 |
 | `WECHAT_WEBHOOK_KEY` | ⭕ | 企业微信机器人 key（群机器人 Webhook 里 `key=` 后面那段） |
+
+也可以命令行一把梭，不用点网页：
+
+```bash
+pip install pynacl requests
+export GITHUB_TOKEN=ghp_xxx          # 需 repo 权限
+export ACL_USERNAME='you@example.com'
+export ACL_PASSWORD='your-password'
+export WECHAT_WEBHOOK_KEY='xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx'
+python setup_secrets.py              # 默认写 tserverjs/acl-camoufox
+```
+
+> GitHub Secrets 是只写不可读的，没法从别的仓库 copy 过来，所以要么手动填，要么用上面的脚本。
 
 ### 2. 可选 Variables
 
