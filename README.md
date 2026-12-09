@@ -51,18 +51,55 @@ context.add_init_script("try { localStorage.setItem('selectedLanguage', 'en'); }
 
 ## 🤖 人机验证怎么过的
 
-ACLClouds 用的是自研「点选题」（不是 Turnstile，也不是 reCAPTCHA）：
+ACLClouds 用的是自研「点选题」（不是 Turnstile，也不是 reCAPTCHA）。实测同一次会话里
+**两种形态都会出现**，脚本按顺序自适应：
 
-| 环节 | 站点实现 | 脚本做法 |
+| 形态 | DOM 特征 | 脚本做法 |
 | :--- | :--- | :--- |
-| 拿题 | `GET /auth/captcha/challenge?context=login` | 页面自动请求，脚本只读 DOM |
-| 题干 | `.auth-captcha-challenge strong`（如 `Cloud`） | 直接读文本 |
-| 选项 | `.auth-captcha-option > img`（`/auth/captcha/image?t=...`，200×46 PNG） | 用浏览器上下文下载图片 |
-| 识别 | 深色粗体英文单词 + 彩色干扰点 | RGB 阈值去噪 → 4 倍放大 → tesseract（3 组 PSM 取最长结果） |
-| 选择 | 点对应按钮 | 文本相似度（difflib + 包含关系）选最高分 |
-| 失败 | `.auth-captcha-hint` 出现「Wrong choice」 | 自动点 `.auth-captcha-retry` 换题，最多 12 轮 |
+| **点选题**（主） | `.auth-captcha-box` + `.auth-captcha-challenge strong`（题干，如 `VPS`）+ `.auth-captcha-option > img` | 下载选项图 → 多阈值去噪 + 4× 放大 → tesseract 多 PSM → 词库吸附打分 → 点最高分 |
+| **cap-widget**（备） | `<cap-widget>` 自定义元素 + Shadow DOM 复选框 + PoW 计算 | 鼠标模拟真人点复选框，轮询 `input[name="cap-token"]` 是否注入 |
+| **无验证** | 两者都不存在 | 直接放行 |
 
-另外还兼容两种兜底实现：`cap-widget`（Shadow DOM 复选框 + PoW）与「无验证」模式。
+点选题的关键是打分逻辑——tesseract 容易把 `Serveur` 认成 `Seweur`、`Panel` 认成 `Pane1`，
+所以除了原始字符串相似度，还会把 OCR 结果**吸附到站点固定词库**（`CAPTCHA_VOCAB`，
+直接从真实 challenge 响应里抓出来的词：`ACLClouds / Panel / Discord / Serveur / VPS / Bot / Minecraft …`）
+再比对一次，取两者较高分。本地实测 5/5 通过，最高分低于 `0.55` 时宁可换题也不瞎点。
+
+---
+
+## ✅ 实测记录（非 DRY_RUN，真实续期）
+
+在真实账号上跑通过的完整链路：
+
+```text
+✅ [login] cap-widget 验证通过
+✅ 登录成功，已跳转: https://aclclouds.com/dashboard
+✅ 共发现 1 个 bot：
+   [1] jjboom | 计划=Free | 状态=Suspended | 续期=December 9, 2026 | /server/15d5a61a-...
+🎯 需要续期的 bot：jjboom
+✅ 找到续期按钮: 'Renew for free'
+👉 已点击续期按钮
+ℹ️ 续期后：状态=Created 续期=December 13, 2026
+✅ 企业微信推送成功
+```
+
+推送出去的消息：
+
+```markdown
+### 📋 Discord bots 列表
+- 🟢 **jjboom**｜Free｜状态 `Created`｜续期 `December 13, 2026`
+
+### 🔁 续期执行结果
+✅ **jjboom**
+　· 状态：`Suspended` → `Created`
+　· 续期时间：December 9, 2026 → **December 13, 2026**
+　· 结果：续期成功（续期日期已更新为 December 13, 2026）
+```
+
+> ⚠️ 一个实测踩到的坑：站点续期成功后 **toast 只存活几秒**，而且 bot 会被重新创建，
+> 状态会短暂变成 `Created`（随后才回到 `running`）。
+> 所以**不能用「有没有抓到成功文案」判断成败**，脚本改成以 bot 列表里的
+> **状态变化 + 续期日期变化** 为准（`renew_one` 阶段 B）。
 
 ---
 
@@ -194,7 +231,11 @@ python acl_camoufox.py
 
 **Q：一直选错验证码**
 本地检查 `tesseract --version` 是否可用；OCR 对彩色干扰点很敏感，脚本已做 RGB 阈值去噪 + 4 倍放大，
-必要时把 `ocr_image_bytes` 里的阈值 `120` 调大（例如 `150`）以保留更细的字形。
+必要时把 `_THRESHOLDS` 里的阈值往小调（例如加 `85`）以保留更细的字形，或往 `CAPTCHA_VOCAB` 里补词。
+
+**Q：状态显示 Created 而不是 running**
+`Created` 是 bot 被重新创建后的瞬态，站点会自行推进到 `running`。续期判成败看的是
+**续期日期有没有往后跳**，`Created` 本身不算异常，也不会被判定成 Suspended 而重复续期。
 
 **Q：想只盯一个 bot**
 仓库 Variables 里设 `BOT_NAME_FILTER=jjboom`，或手动触发时填 `bot_filter`。
