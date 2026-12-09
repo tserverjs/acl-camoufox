@@ -76,6 +76,39 @@ jobs:
           echo "--- pillow/pytesseract ---"; python -c "import PIL, pytesseract; print('PIL', PIL.__version__)"
           echo "--- 时区 ---"; date
 
+      - name: 🌐 可选：GOST 代理隧道（配了 secrets.GOST_PROXY 才走，失败自动降级直连）
+        id: proxy
+        env:
+          GOST_PROXY: ${{ secrets.GOST_PROXY }}
+        run: |
+          echo "PROXY_SERVER=" >> $GITHUB_ENV
+          if [ -z "${GOST_PROXY}" ]; then
+            echo "ℹ️ 未配置 GOST_PROXY，使用直连模式"
+            exit 0
+          fi
+          echo "🔍 检测到 GOST_PROXY，尝试拉起隧道…"
+          GV=$(curl -s --max-time 20 https://api.github.com/repos/go-gost/gost/releases/latest \
+               | grep '"tag_name"' | cut -d'"' -f4 | tr -d 'v')
+          if [ -z "$GV" ]; then
+            echo "::warning title=代理::拿不到 gost 版本号，降级直连"
+            exit 0
+          fi
+          if ! wget -q "https://github.com/go-gost/gost/releases/download/v${GV}/gost_${GV}_linux_amd64.tar.gz"; then
+            echo "::warning title=代理::gost 下载失败，降级直连"
+            exit 0
+          fi
+          tar -xzf gost_${GV}_linux_amd64.tar.gz && chmod +x ./gost
+          nohup ./gost -L socks5://127.0.0.1:40000 -F "${GOST_PROXY}" > gost.log 2>&1 &
+          sleep 6
+          EXIT_IP=$(curl -s --max-time 10 --proxy socks5://127.0.0.1:40000 https://api.ipify.org || true)
+          if [ -n "${EXIT_IP}" ]; then
+            echo "✅ 代理就绪，出口 IP: ${EXIT_IP}"
+            echo "PROXY_SERVER=socks5://127.0.0.1:40000" >> $GITHUB_ENV
+          else
+            echo "::warning title=代理::隧道未连通，降级为直连"
+            cat gost.log || true
+          fi
+
       - name: 🎮 执行登录 + 续期
         env:
           ACL_USERNAME: ${{ secrets.ACL_USERNAME }}
@@ -90,7 +123,7 @@ jobs:
           WATCHDOG_SECONDS: '900'
         run: |
           echo "⏰ 北京时间：$(date)"
-          echo "🧪 DRY_RUN=${DRY_RUN}　🎯 过滤=${BOT_NAME_FILTER:-全部}"
+          echo "🧪 DRY_RUN=${DRY_RUN}　🎯 过滤=${BOT_NAME_FILTER:-全部}　🌐 代理=${PROXY_SERVER:-直连}"
           python acl_camoufox.py
 
       - name: 📷 上传截图 / 消息原文

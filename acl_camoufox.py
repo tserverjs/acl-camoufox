@@ -658,39 +658,91 @@ def do_login(page) -> bool:
 # ==================== Discord bots 列表 ====================
 READ_BOTS_JS = """
 () => {
-  const rows = Array.from(document.querySelectorAll('li[data-testid="bot-row"], [data-testid="bot-row"]'));
+  const rows = Array.from(document.querySelectorAll('li[data-testid="bot-row"]'));
+  const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
+
+  // 单元格来源（见站点 BotsPage chunk）：
+  //   <span class="cell"><span class="cellLabel">Plan</span> 值 </span>
+  // 标签是 cell 的第一个「纯文本子元素」，值是紧随其后的文本节点或 badge 元素。
+  // CSS Module 的 class 名被哈希过（HpList-module_xxx），所以按元素结构而不是按 class 名识别。
+  const cellValue = (cell) => {
+    if (!cell) return '';
+    const label = cell.firstElementChild;
+    if (label && !label.firstElementChild && norm(label.innerText).length <= 24) {
+      const clone = cell.cloneNode(true);
+      clone.removeChild(clone.firstElementChild);
+      return norm(clone.innerText);
+    }
+    return norm(cell.innerText);
+  };
+
   const out = [];
   rows.forEach((row, idx) => {
     const cells = Array.from(row.children || []);
-    const strip = (node) => {
-      if (!node) return '';
-      const clone = node.cloneNode(true);
-      clone.querySelectorAll('[class*="cellLabel"]').forEach(e => e.remove());
-      return (clone.innerText || '').trim().replace(/\\s+/g, ' ');
-    };
-    const nameEl = row.querySelector('[class*="titleLink"]') || row.querySelector('a[href^="/server/"]');
-    const name = (nameEl?.innerText || '').trim();
-    const href = nameEl?.getAttribute('href') || row.querySelector('a[href^="/server/"]')?.getAttribute('href') || '';
-    const sub = (row.querySelector('[class*="sub"]')?.innerText || '').trim();
-    const statusRaw = strip(cells[2]);
-    // 状态单元格里真正状态文字（badge）
-    let status = statusRaw;
-    const badge = cells[2]?.querySelector('[class*="badge"]');
-    if (badge) status = (badge.innerText || '').trim();
+    const link = row.querySelector('a[href^="/server/"]');
+    const titleEl = link || row.querySelector('a');
+    const name = norm(titleEl?.innerText || '');
+
+    let status = cellValue(cells[2]);
+    // 状态单元格里可能是 badge 元素，取它自己的文字更干净
+    const badgeHost = cells[2];
+    if (badgeHost) {
+      const inner = Array.from(badgeHost.querySelectorAll('*')).filter(
+        el => el.children.length === 0 && norm(el.innerText)
+      );
+      const cand = inner.length ? inner[inner.length - 1] : null;
+      if (cand) status = norm(cand.innerText);
+    }
+
     out.push({
       index: idx + 1,
       name,
-      href,
-      sub,
-      plan: strip(cells[1]),
+      href: link ? link.getAttribute('href') : (titleEl?.getAttribute('href') || ''),
+      sub: norm(row.querySelector('[class*="sub"]')?.innerText),
+      plan: cellValue(cells[1]),
       status,
-      renewal: strip(cells[3]),
-      rowText: (row.innerText || '').replace(/\\s+/g, ' ').trim(),
+      renewal: cellValue(cells[3]),
+      rowText: norm(row.innerText),
     });
   });
   return out;
 }
 """
+
+
+# bot 列表表头（7 种语言），用来剥掉解析结果里残留的列名前缀
+COL_LABELS = {
+    "plan": ["plan", "offre", "tarif", "plan(offer)", "oferta", "piano", "тариф"],
+    "status": ["status", "statut", "estado", "stato", "zustand", "статус", "état", "state"],
+    "renewal": ["renewal", "renouvellement", "renovación", "rinnovo", "verlängerung",
+                "продление", "échéance", "echeance", "due date", "expiry"],
+}
+
+
+def strip_label(value: str, kind: str) -> str:
+    """
+    列表单元格的 innerText 会带上列名（如 'PlanFree' / 'StatusSuspended' / 'RenewalDecember 9, 2026'）。
+    这里按已知列名把前缀去掉；剥完为空则原样返回。
+    """
+    v = (value or "").strip()
+    if not v:
+        return v
+    low = v.lower()
+    for lab in sorted(COL_LABELS.get(kind, []), key=len, reverse=True):
+        if low.startswith(lab):
+            rest = v[len(lab):].strip(" :：-—·|")
+            if rest:
+                return rest
+            break
+    return v
+
+
+def clean_bots(bots: list) -> list:
+    for b in bots:
+        b["plan"] = strip_label(b.get("plan"), "plan")
+        b["status"] = strip_label(b.get("status"), "status")
+        b["renewal"] = strip_label(b.get("renewal"), "renewal")
+    return bots
 
 
 def read_bots(page) -> list:
@@ -727,7 +779,7 @@ def read_bots(page) -> list:
     shot(page, "04_bots_page")
     bots = []
     try:
-        bots = page.evaluate(READ_BOTS_JS) or []
+        bots = clean_bots(page.evaluate(READ_BOTS_JS) or [])
     except Exception as e:  # noqa: BLE001
         log(f"⚠️ 解析 bot 行失败: {e}")
 
@@ -943,7 +995,7 @@ def renew_one(page, bot: dict) -> dict:
     try:
         page.goto(BOTS_URL, wait_until="domcontentloaded", timeout=60000)
         page.wait_for_timeout(4000)
-        rows = page.evaluate(READ_BOTS_JS) or []
+        rows = clean_bots(page.evaluate(READ_BOTS_JS) or [])
         for r in rows:
             if (r.get("name") or "").strip().lower() == result["name"].strip().lower():
                 result["status_after"] = r.get("status") or ""
