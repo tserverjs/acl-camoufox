@@ -264,6 +264,16 @@ python acl_camoufox.py
 
 ## 🧯 常见问题
 
+**Q：`python -m camoufox fetch` 报 `403 rate limit exceeded`**
+这是 camoufox 去 GitHub API 查 release 被限流（和脚本无关，公共 IP 上很常见）。
+工作流里已经给这一步注入了 `GITHUB_TOKEN` 并带 5 次重试，正常不会再犯；
+本地跑可以 `export GITHUB_TOKEN=ghp_xxx` 后重试。
+
+**Q：为什么把 camoufox 钉在 `==0.5.9`？**
+从 0.5.10b0 起 camoufox 把内核部分拆成了独立的 `camoucore` 包，行为有变动。
+本项目是在 0.5.9 上端到端验证通过的，所以钉住以免上游发新版把流程跑挂。
+想升级就先手动跑一次 `DRY_RUN=true` 确认。
+
 **Q：日志里出现「详情页没有 Renew for free 按钮」**
 说明这个 bot 当前还不能续期。ACLClouds 免费版的续期窗口是**到期前 2 天**才打开，
 页面会显示 `Renewal will be available 2 days before expiration` / `Renewal available in N day(s)`，
