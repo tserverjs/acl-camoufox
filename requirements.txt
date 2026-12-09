@@ -1,0 +1,4 @@
+camoufox[geoip]>=0.5.9
+requests>=2.31.0
+pillow>=10.0.0
+pytesseract>=0.3.10

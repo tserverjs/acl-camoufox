@@ -1,0 +1,112 @@
+name: 🎮 ACLClouds Discord Bot 自动续期（Camoufox）
+
+on:
+  schedule:
+    # 每天 UTC 02:00 / 北京时间 10:00
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: '🧪 只走流程不真正点续期（联调用）'
+        required: false
+        default: 'false'
+        type: choice
+        options: ['false', 'true']
+      bot_filter:
+        description: '🎯 只处理名称包含该子串的 bot（留空=全部）'
+        required: false
+        default: ''
+  push:
+    branches: [main]
+    paths:
+      - 'acl_camoufox.py'
+      - '.github/workflows/acl-camoufox.yml'
+
+env:
+  TZ: Asia/Shanghai
+  PYTHONUNBUFFERED: '1'
+
+jobs:
+  renew:
+    name: 🚀 登录 → Discord bots → 自动续期 → 企微通知
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: 📥 检出仓库
+        uses: actions/checkout@v4
+
+      - name: 🐍 安装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: 📦 安装系统依赖（OCR + Firefox 运行库 + 字体）
+        run: |
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq --no-install-recommends \
+            tesseract-ocr tesseract-ocr-eng \
+            fonts-liberation fonts-noto-color-emoji \
+            libgtk-3-0t64 libasound2t64 libdbus-glib-1-2 libxt6t64 \
+            libx11-xcb1 libxcb-shm0 libxcomposite1 libxdamage1 libxrandr2 \
+            libgbm1 libpangocairo-1.0-0 libatk1.0-0t64 libatk-bridge2.0-0t64 \
+            libcups2t64 libdrm2 libxfixes3 libxkbcommon0
+          echo "✅ OCR 版本： $(tesseract --version 2>&1 | head -1)"
+
+      - name: 📦 安装 Python 依赖 + 下载 Camoufox 内核
+        run: |
+          pip install --upgrade pip
+          # Camoufox 0.5.x 仍带 pre-release 标签，用 --pre 拉最新
+          pip install --pre "camoufox[geoip]" requests pillow pytesseract
+          python -m camoufox fetch
+          # Camoufox 基于 Firefox，补齐 playwright 侧运行库（非 root，需要 sudo）
+          sudo -E "$(which python)" -m playwright install-deps firefox \
+            || echo "::warning title=Firefox 运行库::install-deps 失败，继续尝试运行"
+          python -m playwright install ffmpeg || echo "::warning title=录屏::ffmpeg 未安装，本次不录屏（不影响续期）"
+
+      - name: 🔍 环境自检
+        run: |
+          echo "--- tesseract ---"; tesseract --version 2>&1 | head -2
+          echo "--- camoufox ---";  python -c "import camoufox; print('camoufox ok')"
+          echo "--- playwright ---"; python -c "import playwright; print('playwright ok')"
+          echo "--- pillow/pytesseract ---"; python -c "import PIL, pytesseract; print('PIL', PIL.__version__)"
+          echo "--- 时区 ---"; date
+
+      - name: 🎮 执行登录 + 续期
+        env:
+          ACL_USERNAME: ${{ secrets.ACL_USERNAME }}
+          ACL_PASSWORD: ${{ secrets.ACL_PASSWORD }}
+          WECHAT_WEBHOOK_KEY: ${{ secrets.WECHAT_WEBHOOK_KEY }}
+          ACL_LOGIN_URL: ${{ vars.ACL_LOGIN_URL || 'https://aclclouds.com/auth/login' }}
+          ACL_BOTS_URL: ${{ vars.ACL_BOTS_URL || 'https://aclclouds.com/dashboard/bots' }}
+          BOT_NAME_FILTER: ${{ github.event.inputs.bot_filter || vars.BOT_NAME_FILTER || '' }}
+          DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+          HEADLESS: virtual
+          ENABLE_VIDEO: ${{ vars.ENABLE_VIDEO || 'true' }}
+          WATCHDOG_SECONDS: '900'
+        run: |
+          echo "⏰ 北京时间：$(date)"
+          echo "🧪 DRY_RUN=${DRY_RUN}　🎯 过滤=${BOT_NAME_FILTER:-全部}"
+          python acl_camoufox.py
+
+      - name: 📷 上传截图 / 消息原文
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: acl-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            screenshots/*.png
+            screenshots/*.md
+            screenshots/*.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: 🎬 上传录屏
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: acl-video-${{ github.run_id }}-${{ github.run_attempt }}
+          path: videos/*.webm
+          if-no-files-found: ignore
+          retention-days: 5
