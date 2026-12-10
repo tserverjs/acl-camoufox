@@ -3,19 +3,8 @@ name: 🎮 ACLClouds Discord Bot 自动续期（Camoufox）
 on:
   schedule:
     # 每天 UTC 02:00 / 北京时间 10:00
-    - cron: '0 2 * * *'
+    - cron: '0 10 * * *'
   workflow_dispatch:
-    inputs:
-      dry_run:
-        description: '🧪 只走流程不真正点续期（联调用）'
-        required: false
-        default: 'false'
-        type: choice
-        options: ['false', 'true']
-      bot_filter:
-        description: '🎯 只处理名称包含该子串的 bot（留空=全部）'
-        required: false
-        default: ''
   push:
     branches: [main]
     paths:
