@@ -163,12 +163,98 @@ python setup_secrets.py              # 默认写 tserverjs/acl-camoufox
 
 ### 3. 运行
 
-- **自动**：每天 UTC 02:00（北京时间 10:00）跑一次
+- **自动**：GitHub 原生 `schedule` 兜底（北京时间 10:00 / 18:00 / 23:00 三个点）
 - **手动**：Actions → 🎮 ACLClouds Discord Bot 自动续期 → **Run workflow**
   - `dry_run=true`：只走流程到「找到 Renew for free 按钮」为止，**不真点**，适合先验证选择器
   - `bot_filter=jjboom`：这次只处理这一个 bot
 
 跑完在 Artifacts 里能拿到：截图、`wechat_message.txt`（推送原文）、`bots.json`（结构化抓取结果）、录屏。
+
+---
+
+## ⏰ 定时触发（重要：为什么不能只靠 GitHub 自带 schedule）
+
+### 问题
+
+**GitHub Actions 的 `schedule` 在个人低活跃仓库上不可靠**，会延迟、漂移、甚至整次跳过。
+本项目的实测证据：
+
+| 仓库 | 配置的 cron | 实际触发时间 |
+| :--- | :--- | :--- |
+| kata-camoufx | `0 2 * * *`（UTC 02:00） | 12-06 `09:46` / 12-07 `10:52` / 12-08 `12:43` / 12-09 `14:06`（全 UTC） |
+| acl-camoufox | `0 10 * * *` | **一次都没有触发过**（只有 push / workflow_dispatch） |
+
+延迟不是几分钟，而是 **7~12 小时且逐日推后**；`acl-camoufox` 建库后三天内 `schedule` 事件数为 0。
+另外 GitHub 官方明确：仓库连续 **60 天无提交**会自动禁用定时工作流。
+
+### 解决方案：外部定时器调 `workflow_dispatch`
+
+GitHub 的 `workflow_dispatch` REST 接口是**即时、可靠**的，用外部 cron 每天调一次即可。
+本项目提供 `trigger_workflows.py` 做这件事。
+
+#### 方式 A：自己的服务器 crontab（最稳）
+
+```bash
+pip install requests
+export GITHUB_TOKEN=ghp_xxx          # 需 repo 权限
+
+# 先试跑，确认两个仓库都能触发
+python trigger_workflows.py
+
+# 写进 crontab（每天 UTC 10:00 = 北京 18:00）
+crontab -e
+0 10 * * * /usr/bin/python3 /path/to/trigger_workflows.py >> /var/log/acl-trigger.log 2>&1
+```
+
+常用参数：
+
+```bash
+python trigger_workflows.py --only acl       # 只触发 acl-camoufox
+python trigger_workflows.py --only kata      # 只触发 kata-camoufx
+python trigger_workflows.py --dry-run        # 只打印请求，不真发
+```
+
+#### 方式 B：免费在线 cron 服务（不用自己的服务器）
+
+以 **cron-job.org** 为例，建一个 job：
+
+| 字段 | 值 |
+| :--- | :--- |
+| URL | `https://api.github.com/repos/tserverjs/acl-camoufox/actions/workflows/acl-camoufox.yml/dispatches` |
+| Method | `POST` |
+| Schedule | 每天 10:00（注意选 UTC 或对应你的时区） |
+| Headers | `Authorization: Bearer ghp_xxx`<br>`Accept: application/vnd.github+json`<br>`Content-Type: application/json` |
+| Body | `{"ref":"main"}` |
+
+`kata-camoufx` 同理，把 URL 换成：
+
+```
+https://api.github.com/repos/tserverjs/kata-camoufx/actions/workflows/katabump-renew.yml/dispatches
+```
+
+要传参就在 Body 里加 `inputs`（**参数名必须已在 workflow 的 `workflow_dispatch.inputs` 声明**，
+否则 GitHub 会返回 `422 Unexpected inputs provided`）：
+
+```json
+{"ref":"main","inputs":{"dry_run":"true"}}
+```
+
+> 用 curl 手动验证（返回 `204 No Content` 即为成功）：
+>
+> ```bash
+> curl -i -X POST \
+>   -H "Authorization: Bearer $GITHUB_TOKEN" \
+>   -H "Accept: application/vnd.github+json" \
+>   https://api.github.com/repos/tserverjs/acl-camoufox/actions/workflows/acl-camoufox.yml/dispatches \
+>   -d '{"ref":"main"}'
+> ```
+
+### 相关坑（已修）
+
+- **inputs 被删导致 422**：在 GitHub 网页上编辑 workflow 时，`workflow_dispatch.inputs` 整段被删掉，
+  但 `run` 步骤仍在引用 `github.event.inputs.dry_run`，于是带参触发直接 422。现已恢复 inputs 声明。
+- **cron 注释与实际值不符**：kata-camoufx 曾出现注释写「UTC 02:00 / 北京 10:00」而实际值是
+  `0 11 * * *`（UTC 11:00 / 北京 19:00），已修正。
 
 ---
 
