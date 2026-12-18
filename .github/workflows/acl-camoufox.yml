@@ -7,9 +7,9 @@ on:
     #    所以这里只作兜底，多设几个时间点提高命中率；
     #    真正稳定的定时由外部 cron 调 workflow_dispatch 实现，见 README「定时触发」。
     # 北京时间 10:00 / 18:00 / 23:00
-    - cron: '0 2 * * *'
+    #- cron: '0 2 * * *'
     - cron: '0 10 * * *'
-    - cron: '0 15 * * *'
+    #- cron: '0 15 * * *'
   workflow_dispatch:
     # 保留 inputs：外部 cron 与手动触发都靠它传参。
     # 注意：REST API 触发时如果传了未声明的 input 会直接 422。
